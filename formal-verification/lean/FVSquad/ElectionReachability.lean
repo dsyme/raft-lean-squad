@@ -393,7 +393,7 @@ theorem leaderCompleteness_of_sharedSource [DecidableEq E]
     after the AE step.  Together with the new entries written by the AE step (which
     extend the shared region), the shared source condition (ER9/ER10) lifts to the full
     AE-updated cluster state. -/
-theorem hwm_of_ae_prefix (E : Type)
+theorem hwm_of_ae_prefix (E : Type) [DecidableEq E]
     (candLog : Nat → Option E) (oldVLog : Nat → Option E)
     (msg : AppendEntriesMsg E)
     (w : Nat) (voterIdx : LogId)
