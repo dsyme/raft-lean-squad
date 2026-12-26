@@ -158,7 +158,7 @@ private def listGet? {E : Type} : List E → Nat → Option E
     This is the pure content update corresponding to `self.append(suffix)` in Rust.
     The prevLogTerm check (which decides *whether* to apply) is a separate precondition.
 -/
-def writeEntries (E : Type) (log : Nat → Option E) (startIdx : Nat) (entries : List E) :
+def writeEntries (E : Type) [DecidableEq E] (log : Nat → Option E) (startIdx : Nat) (entries : List E) :
     Nat → Option E :=
   fun i =>
     if i < startIdx then log i
@@ -166,7 +166,9 @@ def writeEntries (E : Type) (log : Nat → Option E) (startIdx : Nat) (entries :
       let offset := i - startIdx
       match listGet? entries offset with
       | some e => some e
-      | none   => log i
+      | none   =>
+        -- a conflicting entry removes everything behind it
+        if entries.zipIdx.any (fun (e, k) => log (startIdx + k) ≠ some e) then none else log i
 
 /-- Apply an AppendEntries message to a follower's log.
 
@@ -174,7 +176,7 @@ def writeEntries (E : Type) (log : Nat → Option E) (startIdx : Nat) (entries :
     When the precondition holds, entries are written starting at `prevLogIndex + 1`.
     Entries at indices > `prevLogIndex + entries.length` are unchanged (no truncation
     beyond the new entries, matching Raft's semantics for non-conflicting entries). -/
-def applyAppendEntries (E : Type) (log : Nat → Option E) (msg : AppendEntriesMsg E) :
+def applyAppendEntries (E : Type) [DecidableEq E] (log : Nat → Option E) (msg : AppendEntriesMsg E) :
     Nat → Option E :=
   writeEntries E log (msg.prevLogIndex + 1) msg.entries
 
@@ -245,7 +247,7 @@ theorem hlc_of_candLogMatching (E : Type)
 
     **Proof**: by definition of `writeEntries`, indices below `prevLogIndex + 1`
     are returned unchanged.  `i ≤ prevLogIndex` implies `i < prevLogIndex + 1`. -/
-theorem applyAE_preserves_prefix (E : Type) (log : Nat → Option E)
+theorem applyAE_preserves_prefix (E : Type) [DecidableEq E] (log : Nat → Option E)
     (msg : AppendEntriesMsg E) (i : Nat) (hi : i ≤ msg.prevLogIndex) :
     applyAppendEntries E log msg i = log i := by
   simp [applyAppendEntries, writeEntries]
@@ -263,7 +265,7 @@ private theorem listGet?_succ {E : Type} (e' : E) (entries : List E) (j : Nat) (
   intro h; exact h
 
 /-- Helper: if `listGet? entries j = some e`, then `writeEntries E log startIdx entries (startIdx + j) = some e`. -/
-private theorem writeEntries_at_offset (E : Type) (log : Nat → Option E) (startIdx : Nat)
+private theorem writeEntries_at_offset (E : Type) [DecidableEq E] (log : Nat → Option E) (startIdx : Nat)
     (entries : List E) (j : Nat) (e : E)
     (hj : listGet? entries j = some e) :
     writeEntries E log startIdx entries (startIdx + j) = some e := by
@@ -277,7 +279,7 @@ private theorem writeEntries_at_offset (E : Type) (log : Nat → Option E) (star
     index `prevLogIndex + 1 + j` when `entries[j] = e`.
 
     **Proof**: `writeEntries_at_offset` applied at `startIdx = prevLogIndex + 1`. -/
-theorem applyAE_extends_at_entries (E : Type) (log : Nat → Option E)
+theorem applyAE_extends_at_entries (E : Type) [DecidableEq E] (log : Nat → Option E)
     (msg : AppendEntriesMsg E) (j : Nat) (e : E)
     (hj : listGet? msg.entries j = some e) :
     applyAppendEntries E log msg (msg.prevLogIndex + 1 + j) = some e :=
@@ -310,7 +312,7 @@ def CandExtendedLMI (E : Type) (logs : VoterLogs E) (candLog : Nat → Option E)
         `CandLogMatching` closes the goal.
 
     **Proof status**: ✅ proved (0 sorry). -/
-theorem lmi_preserved_single_step (E : Type) (logs : VoterLogs E) (candLog : Nat → Option E)
+theorem lmi_preserved_single_step (E : Type) [DecidableEq E] (logs : VoterLogs E) (candLog : Nat → Option E)
     (msg : AppendEntriesMsg E) (v : Nat)
     (hlmi : LogMatchingInvariantFor E logs)
     (hclm : CandLogMatching E logs candLog)
@@ -388,7 +390,7 @@ theorem lmi_preserved_single_step (E : Type) (logs : VoterLogs E) (candLog : Nat
     initial election state), it is maintained by every valid AE step, so it holds in
     all post-broadcast states.  Combined with CT5b/hlc_from_hae, this closes the A4
     gap without requiring a full global state model. -/
-theorem clm_preserved_single_step (E : Type) (logs : VoterLogs E) (candLog : Nat → Option E)
+theorem clm_preserved_single_step (E : Type) [DecidableEq E] (logs : VoterLogs E) (candLog : Nat → Option E)
     (msg : AppendEntriesMsg E) (v : Nat)
     (hclm : CandLogMatching E logs candLog)
     (hprev : candLog msg.prevLogIndex = logs v msg.prevLogIndex)
@@ -498,5 +500,17 @@ theorem hlc_from_concrete_protocol (E : Type)
     (hcov : CandLogCoversLastIndex E voterLog logs candLog) :
     HLogConsistency E voterLog logs candLastTerm candLastIndex candLog :=
   hlc_of_candLogMatching E voterLog logs candLastTerm candLastIndex candLog hclm hcov
+
+-- Conflicting entry at index 1 truncates stale entries at indices >= 2:
+#guard
+  let old : Nat → Option Nat := fun i => [0, 3, 4, 5][i]?
+  (List.range 5).map (applyAppendEntries Nat old ⟨6, 2, 0, 0, [6], 0⟩)
+    == [some 0, some 6, none, none, none]
+
+-- Non-conflicting prefix AppendEntries preserves existing entries beyond msg.entries:
+#guard
+  let old : Nat → Option Nat := fun i => [0, 3, 4, 5][i]?
+  (List.range 5).map (applyAppendEntries Nat old ⟨6, 2, 0, 0, [3], 0⟩)
+    == [some 0, some 3, some 4, some 5, none]
 
 end FVSquad.ConcreteTransitions
