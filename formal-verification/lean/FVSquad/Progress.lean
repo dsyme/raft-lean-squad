@@ -72,7 +72,7 @@ def Progress.mk_new (next_idx : Nat) : Progress :=
 
 /-- Internal `reset_state` helper: clears pause and pending_snapshot, sets state. -/
 def Progress.resetState (p : Progress) (s : ProgressState) : Progress :=
-  { p with paused := false, pending_snapshot := 0, state := s }
+  { p with paused := false, pending_snapshot := 0, state := s, ins_full := false }
 
 -- ---------------------------------------------------------------------------
 -- State transitions
@@ -534,5 +534,11 @@ theorem PR35_optimisticUpdate_preserves_wf (p : Progress) (n : Nat)
     (p.optimisticUpdate n).wf := by
   simp [Progress.optimisticUpdate, Progress.wf]
   omega
+
+-- Transitioning with a full inflight window resets the window (`ins.reset()`),
+-- so `becomeReplicate` leaves the follower unpaused:
+#guard
+  let p : Progress := { Progress.mk_new 1 with state := .Replicate, ins_full := true }
+  p.isPaused == true && p.becomeReplicate.isPaused == false
 
 end FVSquad.Progress
